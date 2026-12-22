@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Realtime Chat</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: flex; justify-content: center; }
+  main { width: min(760px, 100%); padding: 16px; box-sizing: border-box; }
+  h1 { font-size: 1.4rem; margin: 8px 0 16px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  input { flex: 1; min-width: 140px; padding: 10px 12px; border-radius: 10px;
+          border: 1px solid #8886; font-size: 1rem; }
+  button { padding: 10px 18px; border-radius: 10px; border: 0; cursor: pointer;
+           background: #2563eb; color: #fff; font-size: 1rem; }
+  button:disabled { opacity: .45; cursor: default; }
+  #presence { color: #888; font-size: .9rem; min-height: 1.2em; margin: 10px 0 4px; }
+  #log { border: 1px solid #8886; border-radius: 12px; padding: 12px;
+         height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .msg b { color: #2563eb; }
+  .system { color: #888; font-style: italic; font-size: .9rem; }
+  .error { color: #dc2626; font-size: .9rem; }
+  #typing { color: #888; font-size: .85rem; min-height: 1.2em; margin: 4px 0; }
+  #composer { margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Realtime Chat</h1>
+  <form class="row" id="joinForm">
+    <input id="username" placeholder="Your name" maxlength="24" required>
+    <input id="room" placeholder="Room (e.g. general)" maxlength="32" required>
+    <button id="joinBtn" type="submit">Join</button>
+    <button id="leaveBtn" type="button" disabled>Leave</button>
+  </form>
+  <div id="presence"></div>
+  <div id="log" aria-live="polite"></div>
+  <div id="typing"></div>
+  <form class="row" id="composer">
+    <input id="content" placeholder="Type a message" maxlength="1000" disabled>
+    <button id="sendBtn" type="submit" disabled>Send</button>
+  </form>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const log = $('log'), presence = $('presence'), typingEl = $('typing');
+  let socket = null, typingTimer = null, typingSent = false;
+
+  function addLine(text, cls) {
+    const div = document.createElement('div');
+    if (cls) div.className = cls;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+  function addMessage(m) {
+    const div = addLine('', 'msg');
+    const b = document.createElement('b');
+    b.textContent = m.username + ': ';
+    div.append(b, document.createTextNode(m.content));
+  }
+  function setJoined(joined) {
+    $('content').disabled = $('sendBtn').disabled = !joined;
+    $('leaveBtn').disabled = !joined;
+    $('joinBtn').disabled = joined;
+  }
+
+  $('joinForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    socket = new WebSocket(proto + '//' + location.host + '/ws/chat');
+    socket.onopen = () => socket.send(JSON.stringify({
+      type: 'join', room: $('room').value, username: $('username').value
+    }));
+    socket.onmessage = event => {
+      const frame = JSON.parse(event.data);
+      if (frame.type === 'welcome') {
+        log.innerHTML = '';
+        frame.history.forEach(addMessage);
+        presence.textContent = 'In #' + frame.room + ': ' + frame.presence.join(', ');
+        setJoined(true);
+        $('content').focus();
+      } else if (frame.type === 'message') {
+        addMessage(frame);
+      } else if (frame.type === 'presence') {
+        presence.textContent = 'In #' + frame.room + ': ' + frame.presence.join(', ');
+      } else if (frame.type === 'system') {
+        addLine(frame.content, 'system');
+      } else if (frame.type === 'typing') {
+        typingEl.textContent = frame.typing ? frame.username + ' is typing...' : '';
+      } else if (frame.type === 'error') {
+        addLine(frame.error, 'error');
+      } else if (frame.type === 'left') {
+        addLine('You left #' + frame.room, 'system');
+        presence.textContent = '';
+        setJoined(false);
+      }
+    };
+    socket.onclose = () => { setJoined(false); presence.textContent = ''; };
+  });
+
+  $('leaveBtn').addEventListener('click', () => {
+    if (socket) socket.send(JSON.stringify({ type: 'leave' }));
+  });
+
+  $('composer').addEventListener('submit', e => {
+    e.preventDefault();
+    const content = $('content').value.trim();
+    if (!content || !socket) return;
+    socket.send(JSON.stringify({ type: 'message', content }));
+    $('content').value = '';
+    sendTyping(false);
+  });
+
+  function sendTyping(isTyping) {
+    if (!socket || typingSent === isTyping) return;
+    typingSent = isTyping;
+    socket.send(JSON.stringify({ type: 'typing', typing: isTyping }));
+  }
+  $('content').addEventListener('input', () => {
+    sendTyping(true);
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => sendTyping(false), 1500);
+  });
+</script>
+</body>
+</html>
